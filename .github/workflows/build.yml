@@ -3,6 +3,9 @@ name: build
 on:
   workflow_dispatch:
 
+env:
+  KIT_VER: 10.0.26100.2454
+
 jobs:
   build:
     runs-on: windows-2022
@@ -13,13 +16,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Ensure nuget.exe
-        shell: pwsh
-        run: |
-          if (-not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
-            choco install nuget.commandline -y --no-progress
-          }
-
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
@@ -28,41 +24,30 @@ jobs:
         with:
           arch: x64
 
-      - name: Fetch SDK and WDK
+      - name: Add WDK PackageReference
         shell: pwsh
         run: |
-          nuget install Microsoft.Windows.SDK.CPP     -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\sdk"
-          nuget install Microsoft.Windows.SDK.CPP.x64 -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\sdk"
-          nuget install Microsoft.Windows.WDK.x64     -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\wdk"
+          $proj = "Nidhogg\Nidhogg.vcxproj"
+          $c = Get-Content $proj -Raw
+          $inject = @"
+            <ItemGroup>
+              <PackageReference Include="Microsoft.Windows.SDK.CPP" Version="$env:KIT_VER" />
+              <PackageReference Include="Microsoft.Windows.SDK.CPP.x64" Version="$env:KIT_VER" />
+              <PackageReference Include="Microsoft.Windows.WDK.x64" Version="$env:KIT_VER" />
+            </ItemGroup>
+          </Project>
+          "@
+          $c = $c -replace '(?s)</Project>\s*$', $inject
+          Set-Content -Path $proj -Value $c -Encoding UTF8
+          Select-String -Path $proj -Pattern 'PackageReference' | ForEach-Object { $_.Line.Trim() }
 
-      - name: Configure roots
+      - name: Restore
         shell: pwsh
-        run: |
-          function Get-PkgRoot([string]$base, [string]$probe) {
-            $f = Get-ChildItem $base -Recurse -Filter $probe | Select-Object -First 1
-            if (-not $f) { throw "$probe not found under $base" }
-            $i = $f.FullName.IndexOf('\c\Include\')
-            if ($i -lt 0) { throw "unexpected layout: $($f.FullName)" }
-            $r = $f.FullName.Substring(0, $i + 2)
-            if (-not (Test-Path "$r\Include")) { throw "no Include under $r" }
-            return $r
-          }
-
-          $sdk = Get-PkgRoot "${{ github.workspace }}\sdk" 'windows.h'
-          $wdk = Get-PkgRoot "${{ github.workspace }}\wdk" 'ntifs.h'
-
-          Write-Host "WindowsSdkDir:  $sdk"
-          Write-Host "WDKContentRoot: $wdk"
-
-          "WindowsSdkDir=$sdk"  | Out-File -FilePath $env:GITHUB_ENV -Append
-          "WDKContentRoot=$wdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+        run: msbuild Nidhogg.sln -t:Restore -p:RestorePackagesConfig=false -v:m
 
       - name: Build
         shell: pwsh
-        run: |
-          msbuild Nidhogg.sln /p:Configuration=Release /p:Platform=x64 `
-            /p:WindowsSdkDir=$env:WindowsSdkDir `
-            /p:WDKContentRoot=$env:WDKContentRoot
+        run: msbuild Nidhogg.sln /p:Configuration=Release /p:Platform=x64 -v:m
 
       - name: Upload driver
         uses: actions/upload-artifact@v4
