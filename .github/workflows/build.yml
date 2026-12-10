@@ -3,9 +3,6 @@ name: build
 on:
   workflow_dispatch:
 
-env:
-  SDK_VER: 10.0.26100.2454
-
 jobs:
   build:
     runs-on: windows-2022
@@ -23,6 +20,10 @@ jobs:
             choco install nuget.commandline -y --no-progress
           }
 
+      - name: Show installed SDKs
+        shell: pwsh
+        run: Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -Directory | Select-Object Name
+
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
@@ -31,39 +32,23 @@ jobs:
         with:
           arch: x64
 
-      - name: Fetch pinned SDK and WDK
+      - name: Fetch WDK
+        shell: pwsh
+        run: nuget install Microsoft.Windows.WDK.x64 -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\wdk"
+
+      - name: Set WDKContentRoot
         shell: pwsh
         run: |
-          nuget install Microsoft.Windows.SDK.CPP     -Version $env:SDK_VER -OutputDirectory "${{ github.workspace }}\sdk"
-          nuget install Microsoft.Windows.SDK.CPP.x64 -Version $env:SDK_VER -OutputDirectory "${{ github.workspace }}\sdk"
-          nuget install Microsoft.Windows.WDK.x64     -Version $env:SDK_VER -OutputDirectory "${{ github.workspace }}\wdk"
-
-      - name: Locate headers
-        shell: pwsh
-        run: |
-          Get-ChildItem "${{ github.workspace }}\wdk" -Recurse -Depth 2 | Select-Object -First 40 FullName
-
-          $h = Get-ChildItem "${{ github.workspace }}\wdk" -Recurse -Filter ntifs.h -ErrorAction SilentlyContinue |
-               Select-Object -First 1
-          if (-not $h) { throw "ntifs.h not found anywhere under wdk/" }
-
-          $root = $h.FullName.Substring(0, $h.FullName.IndexOf('\Include\'))
-          $ver  = ($h.FullName -split '\\Include\\')[1].Split('\')[0]
-
-          Write-Host "WDKContentRoot: $root"
-          Write-Host "Version:        $ver"
-
-          "WDKContentRoot=$root"                  | Out-File -FilePath $env:GITHUB_ENV -Append
-          "WINDOWS_TARGET_PLATFORM_VERSION=$ver"  | Out-File -FilePath $env:GITHUB_ENV -Append
+          $wdk = (Get-ChildItem "${{ github.workspace }}\wdk\Microsoft.Windows.WDK.x64.*" -Directory |
+                  Select-Object -First 1).FullName
+          $h = Get-ChildItem "$wdk" -Recurse -Filter ntifs.h | Select-Object -First 1
+          if (-not $h) { throw "ntifs.h missing in $wdk" }
+          Write-Host $h.FullName
+          "WDKContentRoot=$wdk" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
         shell: pwsh
-        run: |
-          msbuild Nidhogg.sln `
-            /p:Configuration=Release `
-            /p:Platform=x64 `
-            /p:WindowsTargetPlatformVersion=$env:WINDOWS_TARGET_PLATFORM_VERSION `
-            /p:WDKContentRoot=$env:WDKContentRoot
+        run: msbuild Nidhogg.sln /p:Configuration=Release /p:Platform=x64 /p:WDKContentRoot=$env:WDKContentRoot
 
       - name: Upload driver
         uses: actions/upload-artifact@v4
