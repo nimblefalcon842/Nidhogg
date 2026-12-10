@@ -3,6 +3,9 @@ name: build
 on:
   workflow_dispatch:
 
+env:
+  SDK_VER: 10.0.26100.2454
+
 jobs:
   build:
     runs-on: windows-2022
@@ -28,39 +31,30 @@ jobs:
         with:
           arch: x64
 
-      - name: Fetch SDK and WDK packages
+      - name: Fetch pinned SDK and WDK
         shell: pwsh
         run: |
-          nuget install Microsoft.Windows.SDK.CPP -OutputDirectory "${{ github.workspace }}\sdk"
-          nuget install Microsoft.Windows.SDK.CPP.x64 -OutputDirectory "${{ github.workspace }}\sdk"
-          nuget install Microsoft.Windows.WDK.x64 -OutputDirectory "${{ github.workspace }}\wdk"
+          nuget install Microsoft.Windows.SDK.CPP     -Version $env:SDK_VER -OutputDirectory "${{ github.workspace }}\sdk"
+          nuget install Microsoft.Windows.SDK.CPP.x64 -Version $env:SDK_VER -OutputDirectory "${{ github.workspace }}\sdk"
+          nuget install Microsoft.Windows.WDK.x64     -Version $env:SDK_VER -OutputDirectory "${{ github.workspace }}\wdk"
 
-      - name: Configure build environment
+      - name: Locate headers
         shell: pwsh
         run: |
-          $sdk = (Get-ChildItem "${{ github.workspace }}\sdk\Microsoft.Windows.SDK.CPP.*" -Directory |
-                  Where-Object { $_.Name -notmatch '\.(x64|x86|arm64)$' } |
-                  Select-Object -First 1).FullName
-          $wdk = (Get-ChildItem "${{ github.workspace }}\wdk\Microsoft.Windows.WDK.x64.*" -Directory |
-                  Select-Object -First 1).FullName
-          if (-not $sdk) { throw "SDK package not found" }
-          if (-not $wdk) { throw "WDK package not found" }
+          Get-ChildItem "${{ github.workspace }}\wdk" -Recurse -Depth 2 | Select-Object -First 40 FullName
 
-          $ver = (Split-Path $wdk -Leaf) -replace '^Microsoft\.Windows\.WDK\.x64\.', ''
-          Write-Host "SDK:  $sdk"
-          Write-Host "WDK:  $wdk"
-          Write-Host "VER:  $ver"
+          $h = Get-ChildItem "${{ github.workspace }}\wdk" -Recurse -Filter ntifs.h -ErrorAction SilentlyContinue |
+               Select-Object -First 1
+          if (-not $h) { throw "ntifs.h not found anywhere under wdk/" }
 
-          "WDKContentRoot=$wdk"                        | Out-File -FilePath $env:GITHUB_ENV -Append
-          "WindowsSdkDir=$sdk"                         | Out-File -FilePath $env:GITHUB_ENV -Append
-          "WINDOWS_TARGET_PLATFORM_VERSION=$ver"       | Out-File -FilePath $env:GITHUB_ENV -Append
+          $root = $h.FullName.Substring(0, $h.FullName.IndexOf('\Include\'))
+          $ver  = ($h.FullName -split '\\Include\\')[1].Split('\')[0]
 
-      - name: Verify ntifs.h is reachable
-        shell: pwsh
-        run: |
-          $h = Get-ChildItem "$env:WDKContentRoot\Include\*\km\ntifs.h" -ErrorAction SilentlyContinue
-          if (-not $h) { throw "ntifs.h not found under $env:WDKContentRoot" }
-          $h.FullName
+          Write-Host "WDKContentRoot: $root"
+          Write-Host "Version:        $ver"
+
+          "WDKContentRoot=$root"                  | Out-File -FilePath $env:GITHUB_ENV -Append
+          "WINDOWS_TARGET_PLATFORM_VERSION=$ver"  | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
         shell: pwsh
@@ -75,16 +69,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nidhogg-driver
-          path: |
-            **/Nidhogg.sys
-            **/*.sys
+          path: '**/*.sys'
           if-no-files-found: error
 
       - name: Upload client
         uses: actions/upload-artifact@v4
         with:
           name: nidhogg-client
-          path: |
-            **/NidhoggClient.exe
-            **/*.exe
+          path: '**/NidhoggClient.exe'
           if-no-files-found: error
