@@ -37,39 +37,74 @@ jobs:
           $targets = Get-ChildItem $p -Recurse -Filter '*.targets' | Where-Object { $_.DirectoryName -match '\\build\\native$' }
           if (-not $props -or -not $targets) { throw "kits not found" }
           $order = { param($f) if ($f.FullName -match 'WDK') { 3 } elseif ($f.Name -match '\.x64') { 2 } else { 1 } }
-          $props = $props | Sort-Object { & $order $_ }; $targets = $targets | Sort-Object { & $order $_ }
-          Set-Content Directory.Build.props   -Value ((@('<Project>') + ($props   | % { "  <Import Project=`"$($_.FullName)`" />" }) + @('</Project>'))) -Encoding UTF8
-          Set-Content Directory.Build.targets -Value ((@('<Project>') + ($targets | % { "  <Import Project=`"$($_.FullName)`" />" }) + @('</Project>'))) -Encoding UTF8
+          $props   = $props   | Sort-Object { & $order $_ }
+          $targets = $targets | Sort-Object { & $order $_ }
+          Set-Content Directory.Build.props   -Value ((@('<Project>') + ($props   | ForEach-Object { "  <Import Project=`"$($_.FullName)`" />" }) + @('</Project>'))) -Encoding UTF8
+          Set-Content Directory.Build.targets -Value ((@('<Project>') + ($targets | ForEach-Object { "  <Import Project=`"$($_.FullName)`" />" }) + @('</Project>'))) -Encoding UTF8
 
       - name: Build FileDirHide
         shell: pwsh
         run: |
-          $projs = Get-ChildItem -Path vk -Recurse -Filter *.vcxproj | Where-Object { $_.FullName -match 'FileDirHide' }
-          if (-not $projs) { throw "FileDirHide projects not found" }
-          foreach ($p in $projs) {
-            Write-Host "building $($p.Name)"
-            msbuild $p.FullName /p:Configuration=Release /p:Platform=x64
-            if ($LASTEXITCODE -ne 0) { throw "build failed: $($p.Name)" }
+          $dir = Get-ChildItem -Path vk -Recurse -Directory -Filter FileDirHide | Select-Object -First 1
+          if (-not $dir) { throw "FileDirHide directory not found" }
+          Write-Host "dir: $($dir.FullName)"
+          Get-ChildItem $dir.FullName -Recurse | ForEach-Object { Write-Host $_.FullName }
+
+          $sln = Get-ChildItem $dir.FullName -Recurse -Filter *.sln | Select-Object -First 1
+          if ($sln) {
+            Write-Host "solution: $($sln.FullName)"
+            msbuild $sln.FullName /p:Configuration=Release /p:Platform=x64
+            if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          } else {
+            $projs = Get-ChildItem $dir.FullName -Recurse -Filter *.vcxproj
+            if (-not $projs) { throw "no project found" }
+            foreach ($p in $projs) {
+              Write-Host "building $($p.Name)"
+              msbuild $p.FullName /p:Configuration=Release /p:Platform=x64
+              if ($LASTEXITCODE -ne 0) { throw "build failed: $($p.Name)" }
+            }
           }
 
       - name: Collect
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
+
           $sys = Get-ChildItem -Path vk -Recurse -Filter *.sys | Sort-Object Length -Descending | Select-Object -First 1
-          $exe = Get-ChildItem -Path vk -Recurse -Filter *.exe | Where-Object { $_.Name -match 'FileDirHide' } | Select-Object -First 1
           if (-not $sys) { throw "no .sys produced" }
+
+          $exe = Get-ChildItem -Path vk -Recurse -Filter *.exe |
+                 Where-Object { $_.Name -notmatch 'vc_redist' } |
+                 Sort-Object Length -Descending | Select-Object -First 1
           if (-not $exe) { throw "no client exe produced" }
+
           Copy-Item $sys.FullName dist\FileDirHide.sys
           Copy-Item $exe.FullName dist\FileDirHideClient.exe
+
+          $cer = Get-ChildItem -Path vk -Recurse -Filter *.cer | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if ($cer) { Copy-Item $cer.FullName dist\FileDirHide.cer }
+
           foreach ($d in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll') {
-            $s = "C:\Windows\System32\$d"; if (Test-Path $s) { Copy-Item $s dist\ }
+            $s = "C:\Windows\System32\$d"
+            if (Test-Path $s) { Copy-Item $s dist\ }
           }
+
           Get-ChildItem dist | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+
+      - name: Verify dist
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist\FileDirHide.sys)) { throw "driver missing" }
+          if (-not (Test-Path dist\FileDirHideClient.exe)) { throw "client missing" }
+          if ((Get-Item dist\FileDirHide.sys).Length -lt 5KB) { throw "driver looks like a stub" }
 
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: vk-${{ github.run_number }}
+          name: vk ${{ github.run_number }}
+          body: |
+            VectorKernel FileDirHide from ${{ github.sha }}.
+            Load with kdmapper (unsigned), or import the .cer and use sc type= filesys.
           files: 'dist/*'
           fail_on_unmatched_files: true
