@@ -37,13 +37,33 @@ jobs:
                  Sort-Object Length -Descending | Select-Object -First 1
           if (-not $exe) { throw "no kdmapper exe produced" }
           if ($exe.Length -lt 100KB) { throw "exe looks like a stub: $($exe.Length) bytes" }
+
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item $exe.FullName dist\kdmapper.exe
           Write-Host "picked: $($exe.FullName) $($exe.Length) bytes"
+
+          foreach ($d in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll') {
+            $src = "C:\Windows\System32\$d"
+            if (Test-Path $src) { Copy-Item $src dist\; Write-Host "dll: $d" }
+            else { Write-Host "dll missing on runner: $d" }
+          }
+
+      - name: Verify dist
+        shell: pwsh
+        run: |
+          Get-ChildItem dist | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+          if (-not (Test-Path dist\kdmapper.exe)) { throw "exe missing" }
+          if (-not (Test-Path dist\vcruntime140.dll)) { throw "runtime dll missing" }
 
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: kdmapper-${{ github.run_number }}
-          files: 'dist/kdmapper.exe'
+          name: kdmapper ${{ github.run_number }}
+          body: |
+            kdmapper built from ${{ github.sha }}.
+            Ship kdmapper.exe together with the DLLs in the same directory.
+          files: |
+            dist/kdmapper.exe
+            dist/*.dll
           fail_on_unmatched_files: true
