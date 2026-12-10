@@ -25,7 +25,10 @@ jobs:
         shell: pwsh
         run: |
           cd kdmapper
-          msbuild kdmapper.sln /p:Configuration=Release /p:Platform=x64
+          Get-ChildItem -Recurse -Filter *.sln | ForEach-Object { Write-Host $_.FullName }
+          Get-ChildItem -Recurse -Filter iqvw64e.sys | ForEach-Object { Write-Host $_.FullName }
+          $sln = (Get-ChildItem -Recurse -Filter *.sln | Select-Object -First 1).FullName
+          msbuild $sln /p:Configuration=Release /p:Platform=x64
 
       - name: Publish
         uses: softprops/action-gh-release@v2
