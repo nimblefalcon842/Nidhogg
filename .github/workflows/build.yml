@@ -9,6 +9,8 @@ env:
 jobs:
   build:
     runs-on: windows-2022
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -47,12 +49,11 @@ jobs:
           $targets = Get-ChildItem $p -Recurse -Filter '*.targets' | Where-Object { $_.DirectoryName -match '\\build\\native$' }
           if (-not $props -or -not $targets) { throw "build\native props/targets not found" }
 
-          # order: base SDK, then arch SDK, then WDK
           $order = { param($f) if ($f.FullName -match 'WDK') { 3 } elseif ($f.Name -match '\.x64') { 2 } else { 1 } }
           $props   = $props   | Sort-Object { & $order $_ }
           $targets = $targets | Sort-Object { & $order $_ }
 
-          $props | ForEach-Object { Write-Host "props:   $($_.FullName)" }
+          $props   | ForEach-Object { Write-Host "props:   $($_.FullName)" }
           $targets | ForEach-Object { Write-Host "targets: $($_.FullName)" }
 
           $pb = @('<Project>') + ($props   | ForEach-Object { "  <Import Project=`"$($_.FullName)`" />" }) + @('</Project>')
@@ -64,6 +65,17 @@ jobs:
       - name: Build
         shell: pwsh
         run: msbuild Nidhogg.sln /p:Configuration=Release /p:Platform=x64 -v:m
+
+      - name: Verify output
+        shell: pwsh
+        run: |
+          $sys = Get-ChildItem . -Recurse -Filter '*.sys'   | Sort-Object Length -Descending | Select-Object -First 1
+          $exe = Get-ChildItem . -Recurse -Filter '*.exe'   | Where-Object { $_.Name -match 'Nidhogg' } | Select-Object -First 1
+          if (-not $sys) { throw "no .sys produced" }
+          if (-not $exe) { throw "no client .exe produced" }
+          if ($sys.Length -lt 50KB) { throw "driver looks like a stub: $($sys.Length) bytes" }
+          Write-Host "driver: $($sys.FullName) $($sys.Length) bytes"
+          Write-Host "client: $($exe.FullName) $($exe.Length) bytes"
 
       - name: Upload driver
         uses: actions/upload-artifact@v4
@@ -78,3 +90,16 @@ jobs:
           name: nidhogg-client
           path: '**/NidhoggClient.exe'
           if-no-files-found: error
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: build ${{ github.run_number }}
+          body: |
+            Automated build of Nidhogg from ${{ github.sha }}.
+            Driver: Nidhogg.sys (x64, unsigned — load with KDU).
+            Client: NidhoggClient.exe
+          files: |
+            **/Nidhogg.sys
+            **/NidhoggClient.exe
