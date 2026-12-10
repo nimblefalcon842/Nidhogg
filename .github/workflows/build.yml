@@ -44,22 +44,28 @@ jobs:
       - name: Build FileDirHide
         shell: pwsh
         run: |
-          $proj = Get-ChildItem -Path vk -Recurse -Filter *.vcxproj | Where-Object { $_.FullName -match 'FileDirHide' } | Select-Object -First 1
-          if (-not $proj) { Get-ChildItem -Path vk -Directory | ForEach-Object { Write-Host $_.Name }; throw "FileDirHide project not found" }
-          msbuild $proj.FullName /p:Configuration=Release /p:Platform=x64
-          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          $projs = Get-ChildItem -Path vk -Recurse -Filter *.vcxproj | Where-Object { $_.FullName -match 'FileDirHide' }
+          if (-not $projs) { throw "FileDirHide projects not found" }
+          foreach ($p in $projs) {
+            Write-Host "building $($p.Name)"
+            msbuild $p.FullName /p:Configuration=Release /p:Platform=x64
+            if ($LASTEXITCODE -ne 0) { throw "build failed: $($p.Name)" }
+          }
 
       - name: Collect
         shell: pwsh
         run: |
-          $sys = Get-ChildItem -Path vk -Recurse -Filter *.sys | Sort-Object Length -Descending | Select-Object -First 1
-          if (-not $sys) { throw "no .sys produced" }
           New-Item -ItemType Directory -Force dist | Out-Null
+          $sys = Get-ChildItem -Path vk -Recurse -Filter *.sys | Sort-Object Length -Descending | Select-Object -First 1
+          $exe = Get-ChildItem -Path vk -Recurse -Filter *.exe | Where-Object { $_.Name -match 'FileDirHide' } | Select-Object -First 1
+          if (-not $sys) { throw "no .sys produced" }
+          if (-not $exe) { throw "no client exe produced" }
           Copy-Item $sys.FullName dist\FileDirHide.sys
+          Copy-Item $exe.FullName dist\FileDirHideClient.exe
           foreach ($d in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll') {
             $s = "C:\Windows\System32\$d"; if (Test-Path $s) { Copy-Item $s dist\ }
           }
-          Write-Host "picked $($sys.Name) $($sys.Length)"
+          Get-ChildItem dist | ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
 
       - name: Publish
         uses: softprops/action-gh-release@v2
