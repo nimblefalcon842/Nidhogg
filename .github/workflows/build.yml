@@ -20,10 +20,6 @@ jobs:
             choco install nuget.commandline -y --no-progress
           }
 
-      - name: Show installed SDKs
-        shell: pwsh
-        run: Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Include" -Directory | Select-Object Name
-
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
@@ -39,12 +35,18 @@ jobs:
       - name: Set WDKContentRoot
         shell: pwsh
         run: |
-          $wdk = (Get-ChildItem "${{ github.workspace }}\wdk\Microsoft.Windows.WDK.x64.*" -Directory |
-                  Select-Object -First 1).FullName
-          $h = Get-ChildItem "$wdk" -Recurse -Filter ntifs.h | Select-Object -First 1
-          if (-not $h) { throw "ntifs.h missing in $wdk" }
-          Write-Host $h.FullName
-          "WDKContentRoot=$wdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $h = Get-ChildItem "${{ github.workspace }}\wdk" -Recurse -Filter ntifs.h | Select-Object -First 1
+          if (-not $h) { throw "ntifs.h not found in WDK package" }
+
+          $marker = '\c\Include\'
+          $idx = $h.FullName.IndexOf($marker)
+          if ($idx -lt 0) { throw "unexpected WDK layout: $($h.FullName)" }
+
+          $root = $h.FullName.Substring(0, $idx + 2)
+          if (-not (Test-Path "$root\Include")) { throw "no Include dir under $root" }
+
+          Write-Host "WDKContentRoot: $root"
+          "WDKContentRoot=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
         shell: pwsh
