@@ -16,6 +16,13 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Ensure nuget.exe
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
+            choco install nuget.commandline -y --no-progress
+          }
+
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
@@ -24,26 +31,35 @@ jobs:
         with:
           arch: x64
 
-      - name: Add WDK PackageReference
+      - name: Fetch kits
         shell: pwsh
         run: |
-          $proj = "Nidhogg\Nidhogg.vcxproj"
-          $c = Get-Content $proj -Raw
-          $inject = @"
-            <ItemGroup>
-              <PackageReference Include="Microsoft.Windows.SDK.CPP" Version="$env:KIT_VER" />
-              <PackageReference Include="Microsoft.Windows.SDK.CPP.x64" Version="$env:KIT_VER" />
-              <PackageReference Include="Microsoft.Windows.WDK.x64" Version="$env:KIT_VER" />
-            </ItemGroup>
-          </Project>
-          "@
-          $c = $c -replace '(?s)</Project>\s*$', $inject
-          Set-Content -Path $proj -Value $c -Encoding UTF8
-          Select-String -Path $proj -Pattern 'PackageReference' | ForEach-Object { $_.Line.Trim() }
+          $p = "${{ github.workspace }}\pkgs"
+          nuget install Microsoft.Windows.SDK.CPP     -Version $env:KIT_VER -OutputDirectory $p
+          nuget install Microsoft.Windows.SDK.CPP.x64 -Version $env:KIT_VER -OutputDirectory $p
+          nuget install Microsoft.Windows.WDK.x64     -Version $env:KIT_VER -OutputDirectory $p
 
-      - name: Restore
+      - name: Generate Directory.Build files
         shell: pwsh
-        run: msbuild Nidhogg.sln -t:Restore -p:RestorePackagesConfig=false -v:m
+        run: |
+          $p = "${{ github.workspace }}\pkgs"
+          $props   = Get-ChildItem $p -Recurse -Filter '*.props'   | Where-Object { $_.DirectoryName -match '\\build\\native$' }
+          $targets = Get-ChildItem $p -Recurse -Filter '*.targets' | Where-Object { $_.DirectoryName -match '\\build\\native$' }
+          if (-not $props -or -not $targets) { throw "build\native props/targets not found" }
+
+          # order: base SDK, then arch SDK, then WDK
+          $order = { param($f) if ($f.FullName -match 'WDK') { 3 } elseif ($f.Name -match '\.x64') { 2 } else { 1 } }
+          $props   = $props   | Sort-Object { & $order $_ }
+          $targets = $targets | Sort-Object { & $order $_ }
+
+          $props | ForEach-Object { Write-Host "props:   $($_.FullName)" }
+          $targets | ForEach-Object { Write-Host "targets: $($_.FullName)" }
+
+          $pb = @('<Project>') + ($props   | ForEach-Object { "  <Import Project=`"$($_.FullName)`" />" }) + @('</Project>')
+          $tb = @('<Project>') + ($targets | ForEach-Object { "  <Import Project=`"$($_.FullName)`" />" }) + @('</Project>')
+
+          Set-Content -Path 'Directory.Build.props'   -Value $pb -Encoding UTF8
+          Set-Content -Path 'Directory.Build.targets' -Value $tb -Encoding UTF8
 
       - name: Build
         shell: pwsh
