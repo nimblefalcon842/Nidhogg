@@ -24,14 +24,26 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          cd kdmapper
-          Get-ChildItem -Recurse -Filter *.sln | ForEach-Object { Write-Host $_.FullName }
-          Get-ChildItem -Recurse -Filter iqvw64e.sys | ForEach-Object { Write-Host $_.FullName }
-          $sln = (Get-ChildItem -Recurse -Filter *.sln | Select-Object -First 1).FullName
+          $sln = (Get-ChildItem -Path kdmapper -Recurse -Filter *.sln | Select-Object -First 1).FullName
+          if (-not $sln) { throw "no solution found" }
+          Write-Host "solution: $sln"
           msbuild $sln /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "build failed with $LASTEXITCODE" }
+
+      - name: Collect
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path kdmapper -Recurse -Filter kdmapper.exe |
+                 Sort-Object Length -Descending | Select-Object -First 1
+          if (-not $exe) { throw "kdmapper.exe was not produced" }
+          if ($exe.Length -lt 100KB) { throw "exe looks like a stub: $($exe.Length) bytes" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe.FullName dist\kdmapper.exe
+          Write-Host "picked: $($exe.FullName) $($exe.Length) bytes"
 
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           tag_name: kdmapper-${{ github.run_number }}
-          files: '**/kdmapper.exe'
+          files: 'dist/kdmapper.exe'
+          fail_on_unmatched_files: true
