@@ -28,29 +28,41 @@ jobs:
         with:
           arch: x64
 
-      - name: Fetch WDK
-        shell: pwsh
-        run: nuget install Microsoft.Windows.WDK.x64 -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\wdk"
-
-      - name: Set WDKContentRoot
+      - name: Fetch SDK and WDK
         shell: pwsh
         run: |
-          $h = Get-ChildItem "${{ github.workspace }}\wdk" -Recurse -Filter ntifs.h | Select-Object -First 1
-          if (-not $h) { throw "ntifs.h not found in WDK package" }
+          nuget install Microsoft.Windows.SDK.CPP     -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\sdk"
+          nuget install Microsoft.Windows.SDK.CPP.x64 -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\sdk"
+          nuget install Microsoft.Windows.WDK.x64     -Version 10.0.26100.2454 -OutputDirectory "${{ github.workspace }}\wdk"
 
-          $marker = '\c\Include\'
-          $idx = $h.FullName.IndexOf($marker)
-          if ($idx -lt 0) { throw "unexpected WDK layout: $($h.FullName)" }
+      - name: Configure roots
+        shell: pwsh
+        run: |
+          function Get-PkgRoot([string]$base, [string]$probe) {
+            $f = Get-ChildItem $base -Recurse -Filter $probe | Select-Object -First 1
+            if (-not $f) { throw "$probe not found under $base" }
+            $i = $f.FullName.IndexOf('\c\Include\')
+            if ($i -lt 0) { throw "unexpected layout: $($f.FullName)" }
+            $r = $f.FullName.Substring(0, $i + 2)
+            if (-not (Test-Path "$r\Include")) { throw "no Include under $r" }
+            return $r
+          }
 
-          $root = $h.FullName.Substring(0, $idx + 2)
-          if (-not (Test-Path "$root\Include")) { throw "no Include dir under $root" }
+          $sdk = Get-PkgRoot "${{ github.workspace }}\sdk" 'windows.h'
+          $wdk = Get-PkgRoot "${{ github.workspace }}\wdk" 'ntifs.h'
 
-          Write-Host "WDKContentRoot: $root"
-          "WDKContentRoot=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "WindowsSdkDir:  $sdk"
+          Write-Host "WDKContentRoot: $wdk"
+
+          "WindowsSdkDir=$sdk"  | Out-File -FilePath $env:GITHUB_ENV -Append
+          "WDKContentRoot=$wdk" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build
         shell: pwsh
-        run: msbuild Nidhogg.sln /p:Configuration=Release /p:Platform=x64 /p:WDKContentRoot=$env:WDKContentRoot
+        run: |
+          msbuild Nidhogg.sln /p:Configuration=Release /p:Platform=x64 `
+            /p:WindowsSdkDir=$env:WindowsSdkDir `
+            /p:WDKContentRoot=$env:WDKContentRoot
 
       - name: Upload driver
         uses: actions/upload-artifact@v4
